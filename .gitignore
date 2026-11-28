@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native generated folders (CNG via expo prebuild)
+/android
+/ios
+
+# Build outputs
+/output
+*.apk
+*.aab
+*.ipa
+*.xcarchive
+*.orig.*
+
+# Secrets & Firebase config files (NEVER commit to Git)
+.env
+.env.*
+!.env.example
+google-services.json
+GoogleService-Info.plist
+
+# Signing keystores, certificates, provisioning profiles
+*.jks
+*.keystore
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.pem
+debug.keystore
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+*.iml
+.idea/
+.vscode/
+.kotlin/
+.gradle/
+local.properties
+
+# Logs
+npm-debug.*
+yarn-debug.*
+yarn-error.*

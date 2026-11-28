@@ -1,0 +1,339 @@
+name: Build Android & iOS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: mobile-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: TypeScript & Jest Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Decode .env from secret (if provided)
+        env:
+          ENV_FILE: ${{ secrets.ENV_FILE }}
+        run: |
+          if [ -n "$ENV_FILE" ]; then
+            printf '%s\n' "$ENV_FILE" | tr -d '\r' > .env
+            echo "Loaded .env for verification."
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run Jest unit tests
+        run: npm test
+
+  build-android:
+    name: Build Android APK
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+
+      - name: Decode secrets (.env & google-services.json)
+        env:
+          ENV_FILE: ${{ secrets.ENV_FILE }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$ENV_FILE" ]; then
+            printf '%s\n' "$ENV_FILE" | tr -d '\r' > .env
+            echo "Decoded .env from ENV_FILE secret."
+          fi
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            if printf '%s' "$GOOGLE_SERVICES_JSON" | grep -q '^{'; then
+              printf '%s\n' "$GOOGLE_SERVICES_JSON" | tr -d '\r' > google-services.json
+            else
+              printf '%s' "$GOOGLE_SERVICES_JSON" | base64 -d > google-services.json
+            fi
+            echo "Decoded google-services.json from secret."
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Expo Prebuild (Android)
+        run: npx expo prebuild --platform android --clean --no-install
+
+      - name: Build Android Release APK
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Sign Release APK & Print SHA-1
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p output
+          RAW_APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$RAW_APK" ]; then
+            echo "Error: No release APK found!"
+            exit 1
+          fi
+
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+
+          "$ZIPALIGN" -p -f 4 "$RAW_APK" output/aligned.apk
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > release.keystore
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            "$APKSIGNER" sign \
+              --ks release.keystore \
+              --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
+              --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+              --key-pass "pass:${KEY_PASS}" \
+              --out output/CanDaNang-release.apk \
+              output/aligned.apk
+            SIGN_MODE="Release Keystore (GitHub Secret)"
+            CERT_INFO=$(keytool -list -v -keystore release.keystore -storepass "${ANDROID_KEYSTORE_PASSWORD}" -alias "${ANDROID_KEY_ALIAS}")
+            rm -f release.keystore
+          else
+            keytool -genkeypair -v \
+              -storetype PKCS12 \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            "$APKSIGNER" sign \
+              --ks debug.keystore \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --out output/CanDaNang-release.apk \
+              output/aligned.apk
+            SIGN_MODE="Debug Keystore (Fallback)"
+            CERT_INFO=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey)
+            rm -f debug.keystore
+          fi
+
+          rm -f output/aligned.apk
+          "$APKSIGNER" verify --print-certs output/CanDaNang-release.apk
+
+          SHA1=$(printf '%s\n' "$CERT_INFO" | grep -E "SHA1:" | head -n 1 | sed 's/.*SHA1:[[:space:]]*//')
+          SHA256=$(printf '%s\n' "$CERT_INFO" | grep -E "SHA256:" | head -n 1 | sed 's/.*SHA256:[[:space:]]*//')
+
+          {
+            echo "### Android APK Build Summary"
+            echo "- **Signing Mode:** ${SIGN_MODE}"
+            echo "- **Artifact:** \`CanDaNang-release.apk\`"
+            echo "- **SHA-1:** \`${SHA1}\`"
+            echo "- **SHA-256:** \`${SHA256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: output/CanDaNang-release.apk
+          retention-days: 30
+
+  build-ios:
+    name: Build iOS IPA
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Decode secrets (.env & GoogleService-Info.plist)
+        env:
+          ENV_FILE: ${{ secrets.ENV_FILE }}
+          GOOGLE_SERVICE_INFO_PLIST: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST }}
+        run: |
+          if [ -n "$ENV_FILE" ]; then
+            printf '%s\n' "$ENV_FILE" | tr -d '\r' > .env
+            echo "Decoded .env from ENV_FILE secret."
+          fi
+          if [ -n "$GOOGLE_SERVICE_INFO_PLIST" ]; then
+            if printf '%s' "$GOOGLE_SERVICE_INFO_PLIST" | grep -q '^<?xml\|^<plist'; then
+              printf '%s\n' "$GOOGLE_SERVICE_INFO_PLIST" | tr -d '\r' > GoogleService-Info.plist
+            else
+              printf '%s' "$GOOGLE_SERVICE_INFO_PLIST" | base64 -d > GoogleService-Info.plist
+            fi
+            echo "Decoded GoogleService-Info.plist from secret."
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Expo Prebuild (iOS)
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Install CocoaPods
+        run: |
+          cd ios
+          pod install
+
+      - name: Build & Package iOS IPA (Signed or Unsigned)
+        env:
+          IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+          IOS_EXPORT_METHOD: ${{ secrets.IOS_EXPORT_METHOD }}
+        run: |
+          set -o pipefail
+          mkdir -p output
+
+          WORKSPACE_NAME=$(ls -d ios/*.xcworkspace | head -n 1)
+          SCHEME_NAME=$(basename "$WORKSPACE_NAME" .xcworkspace)
+          echo "Workspace: $WORKSPACE_NAME | Scheme: $SCHEME_NAME"
+
+          if [ -n "$IOS_P12_BASE64" ] && [ -n "$IOS_PROVISION_PROFILE_BASE64" ]; then
+            echo "Signing secrets detected — building Signed IPA..."
+
+            KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+            KEYCHAIN_PASS="ci-temp-keychain-pass"
+            printf '%s' "$IOS_P12_BASE64" | base64 -d > "$RUNNER_TEMP/cert.p12"
+            printf '%s' "$IOS_PROVISION_PROFILE_BASE64" | base64 -d > "$RUNNER_TEMP/profile.mobileprovision"
+
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$RUNNER_TEMP/cert.p12" -P "$IOS_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+            PROFILE_PLIST="$RUNNER_TEMP/profile.plist"
+            security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$PROFILE_PLIST"
+            PROFILE_UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" "$PROFILE_PLIST")
+            PROFILE_NAME=$(/usr/libexec/PlistBuddy -c "Print Name" "$PROFILE_PLIST")
+            TEAM_ID=$(/usr/libexec/PlistBuddy -c "Print TeamIdentifier:0" "$PROFILE_PLIST")
+
+            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+            cp "$RUNNER_TEMP/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+            EXPORT_METHOD="${IOS_EXPORT_METHOD:-ad-hoc}"
+            cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>${EXPORT_METHOD}</string>
+            <key>teamID</key>
+            <string>${TEAM_ID}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.aistudio.cannongsan.agri</key>
+              <string>${PROFILE_NAME}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+            xcodebuild archive \
+              -workspace "$WORKSPACE_NAME" \
+              -scheme "$SCHEME_NAME" \
+              -configuration Release \
+              -destination "generic/platform=iOS" \
+              -archivePath "$RUNNER_TEMP/CanDaNang.xcarchive" \
+              DEVELOPMENT_TEAM="$TEAM_ID" \
+              CODE_SIGN_STYLE="Manual" \
+              PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME"
+
+            xcodebuild -exportArchive \
+              -archivePath "$RUNNER_TEMP/CanDaNang.xcarchive" \
+              -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+              -exportPath "$RUNNER_TEMP/export"
+
+            SIGNED_IPA=$(find "$RUNNER_TEMP/export" -name "*.ipa" | head -n 1)
+            cp "$SIGNED_IPA" output/CanDaNang-signed.ipa
+
+            security delete-keychain "$KEYCHAIN_PATH" || true
+            rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/profile.mobileprovision"
+
+            {
+              echo "### iOS IPA Build Summary"
+              echo "- **Build Mode:** Signed IPA (\`${EXPORT_METHOD}\`)"
+              echo "- **Artifact:** \`CanDaNang-signed.ipa\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No signing secrets found — building Unsigned IPA (Payload method for Sideloadly / AltStore)..."
+
+            xcodebuild archive \
+              -workspace "$WORKSPACE_NAME" \
+              -scheme "$SCHEME_NAME" \
+              -configuration Release \
+              -destination "generic/platform=iOS" \
+              -archivePath "$RUNNER_TEMP/CanDaNang.xcarchive" \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO
+
+            mkdir -p "$RUNNER_TEMP/Payload"
+            cp -R "$RUNNER_TEMP/CanDaNang.xcarchive/Products/Applications/"*.app "$RUNNER_TEMP/Payload/"
+            (cd "$RUNNER_TEMP" && zip -qry "${GITHUB_WORKSPACE}/output/CanDaNang-unsigned.ipa" Payload)
+
+            {
+              echo "### iOS IPA Build Summary"
+              echo "- **Build Mode:** Unsigned IPA (Sideloadly / AltStore / TrollStore)"
+              echo "- **Artifact:** \`CanDaNang-unsigned.ipa\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: output/*.ipa
+          retention-days: 30

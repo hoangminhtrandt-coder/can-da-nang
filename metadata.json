@@ -1,0 +1,6 @@
+{
+  "name": "CÂN ĐA NĂNG - Design by MinhDev",
+  "description": "Ứng dụng cân nông sản, lúa, cà phê, tiêu, sầu riêng thông minh với bàn phím số tốc độ cao, quản lý phiếu cân và đồng bộ đám mây",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
