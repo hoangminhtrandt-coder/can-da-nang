@@ -1,74 +1,24 @@
-import { MaterialIcons } from '@expo/vector-icons';
-import * as Google from 'expo-auth-session/providers/google';
-import * as WebBrowser from 'expo-web-browser';
-import React, { useEffect, useState } from 'react';
+import { MaterialCommunityIcons, MaterialIcons } from '@expo/vector-icons';
+import React from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
+  Image,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Switch,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { useWeighing } from '@/context/WeighingContext';
-import { getGoogleOAuthClientIds } from '@/services/firebase/config';
 import { CurrencyUtils } from '@/utils/currency';
-
-WebBrowser.maybeCompleteAuthSession();
 
 interface AccountSyncModalProps {
   visible: boolean;
   unsyncedCount: number;
   totalTicketCount: number;
   onDismiss: () => void;
-}
-
-function GoogleSignInButton({
-  onToken,
-}: {
-  onToken: (idToken: string) => Promise<boolean>;
-}) {
-  const { colors } = useWeighing();
-  const ids = getGoogleOAuthClientIds();
-  const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
-    webClientId: ids.webClientId || undefined,
-    iosClientId: ids.iosClientId || undefined,
-    androidClientId: ids.androidClientId || undefined,
-  });
-
-  useEffect(() => {
-    if (response?.type === 'success') {
-      const idToken = response.params?.id_token;
-      if (idToken) {
-        void onToken(idToken);
-      }
-    }
-  }, [response, onToken]);
-
-  return (
-    <Pressable
-      disabled={!request}
-      onPress={() => void promptAsync()}
-      style={[
-        styles.googleBtn,
-        {
-          borderColor: colors.outlineVariant,
-          backgroundColor: colors.surface,
-          opacity: request ? 1 : 0.6,
-        },
-      ]}
-    >
-      <MaterialIcons name="account-circle" size={20} color="#4285F4" />
-      <Text style={[styles.googleBtnText, { color: colors.textPrimary }]}>
-        Đăng nhập bằng Google
-      </Text>
-    </Pressable>
-  );
 }
 
 export function AccountSyncModal({
@@ -80,57 +30,23 @@ export function AccountSyncModal({
   const {
     colors,
     currentUser,
+    isSigningIn,
     syncState,
-    isFirebaseReady,
+    isGoogleSignInReady,
+    googleConfigIssues,
     setAutoSync,
-    signInEmail,
-    registerEmail,
-    sendPasswordReset,
-    signInGoogleToken,
+    signInWithGoogle,
     signOutCloud,
     performCloudSync,
     restoreFromCloud,
     resetSyncState,
   } = useWeighing();
 
-  const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [displayName, setDisplayName] = useState('');
-  const [localHint, setLocalHint] = useState<string | null>(null);
-
-  const googleIds = getGoogleOAuthClientIds();
-  const hasGoogleOAuth = Boolean(
-    googleIds.webClientId || googleIds.iosClientId || googleIds.androidClientId
-  );
-
-  const isSyncing = syncState.status === 'syncing';
+  const isSyncing = syncState.status === 'syncing' || isSigningIn;
 
   const handleClose = () => {
     resetSyncState();
     onDismiss();
-  };
-
-  const handleAuthSubmit = async () => {
-    setLocalHint(null);
-    if (!email.trim() || !password) {
-      setLocalHint('Vui lòng nhập đầy đủ Email và Mật khẩu.');
-      return;
-    }
-    if (mode === 'login') {
-      await signInEmail(email, password);
-    } else {
-      await registerEmail(email, password, displayName);
-    }
-  };
-
-  const handleForgotPassword = async () => {
-    setLocalHint(null);
-    if (!email.trim()) {
-      setLocalHint('Nhập Email trước khi yêu cầu đặt lại mật khẩu.');
-      return;
-    }
-    await sendPasswordReset(email);
   };
 
   return (
@@ -140,16 +56,13 @@ export function AccountSyncModal({
       animationType="slide"
       onRequestClose={handleClose}
     >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.overlay}
-      >
+      <View style={styles.overlay}>
         <View style={[styles.card, { backgroundColor: colors.surface }]}>
           <View style={styles.header}>
             <View style={styles.headerLeft}>
               <MaterialIcons name="cloud-sync" size={26} color={colors.primary} />
               <Text style={[styles.title, { color: colors.textPrimary }]}>
-                Firebase Auth &amp; Firestore
+                Đồng bộ Google &amp; Firestore
               </Text>
             </View>
             <Pressable onPress={handleClose} hitSlop={10}>
@@ -161,40 +74,9 @@ export function AccountSyncModal({
             </Pressable>
           </View>
 
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-          >
-            {!isFirebaseReady && (
-              <View
-                style={[
-                  styles.noticeBox,
-                  { backgroundColor: colors.secondaryContainer },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.noticeTitle,
-                    { color: colors.onSecondaryContainer },
-                  ]}
-                >
-                  Chế độ ngoại tuyến (Chưa nạp cấu hình Firebase)
-                </Text>
-                <Text
-                  style={[
-                    styles.noticeText,
-                    { color: colors.onSecondaryContainer },
-                  ]}
-                >
-                  Ứng dụng vẫn cân hàng và lưu SQLite cục bộ 100%. Để đồng bộ
-                  Firebase Auth &amp; Firestore giữa Android và iOS, hãy thêm biến
-                  EXPO_PUBLIC_FIREBASE_* vào tệp .env hoặc GitHub Secret ENV_FILE.
-                </Text>
-              </View>
-            )}
-
+          <ScrollView showsVerticalScrollIndicator={false}>
             {currentUser === null ? (
-              <View style={{ gap: 10 }}>
+              <View style={{ gap: 12 }}>
                 <View
                   style={[
                     styles.infoCard,
@@ -207,7 +89,7 @@ export function AccountSyncModal({
                       { color: colors.onPrimaryContainer },
                     ]}
                   >
-                    Đăng nhập để đồng bộ Android &amp; iOS:
+                    Đăng nhập 1 chạm với Google để:
                   </Text>
                   <Text
                     style={[
@@ -216,158 +98,81 @@ export function AccountSyncModal({
                     ]}
                   >
                     • Lưu trữ phiếu cân an toàn trên Cloud Firestore{'\n'}•
-                    Đồng bộ 2 chiều theo thời gian thực giữa nhiều thiết bị{'\n'}
-                    • Hoạt động 100% ngoại tuyến ngoài ruộng khi mất sóng
+                    Đồng bộ tự động giữa các máy Android &amp; iOS{'\n'}• Hoạt
+                    động 100% ngoại tuyến ngoài ruộng khi mất sóng
                   </Text>
                 </View>
 
-                <View
-                  style={[
-                    styles.segmentWrap,
-                    { backgroundColor: colors.surfaceVariant },
-                  ]}
-                >
-                  <Pressable
-                    onPress={() => setMode('login')}
+                {!isGoogleSignInReady && (
+                  <View
                     style={[
-                      styles.segmentBtn,
-                      mode === 'login' && { backgroundColor: colors.primary },
+                      styles.noticeBox,
+                      { backgroundColor: colors.secondaryContainer },
                     ]}
                   >
                     <Text
                       style={[
-                        styles.segmentText,
-                        {
-                          color:
-                            mode === 'login' ? '#FFFFFF' : colors.textSecondary,
-                        },
+                        styles.noticeTitle,
+                        { color: colors.onSecondaryContainer },
                       ]}
                     >
-                      Đăng nhập
+                      Cần bổ sung cấu hình Google Sign-In
                     </Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => setMode('register')}
-                    style={[
-                      styles.segmentBtn,
-                      mode === 'register' && { backgroundColor: colors.primary },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.segmentText,
-                        {
-                          color:
-                            mode === 'register'
-                              ? '#FFFFFF'
-                              : colors.textSecondary,
-                        },
-                      ]}
-                    >
-                      Đăng ký mới
-                    </Text>
-                  </Pressable>
-                </View>
-
-                {mode === 'register' && (
-                  <TextInput
-                    value={displayName}
-                    onChangeText={setDisplayName}
-                    placeholder="Họ tên / Tên vựa nông sản"
-                    placeholderTextColor={colors.outline}
-                    style={[
-                      styles.input,
-                      {
-                        color: colors.textPrimary,
-                        backgroundColor: colors.background,
-                        borderColor: colors.outlineVariant,
-                      },
-                    ]}
-                  />
-                )}
-
-                <TextInput
-                  value={email}
-                  onChangeText={setEmail}
-                  placeholder="Email tài khoản Firebase"
-                  placeholderTextColor={colors.outline}
-                  autoCapitalize="none"
-                  keyboardType="email-address"
-                  style={[
-                    styles.input,
-                    {
-                      color: colors.textPrimary,
-                      backgroundColor: colors.background,
-                      borderColor: colors.outlineVariant,
-                    },
-                  ]}
-                />
-
-                <TextInput
-                  value={password}
-                  onChangeText={setPassword}
-                  placeholder="Mật khẩu (ít nhất 6 ký tự)"
-                  placeholderTextColor={colors.outline}
-                  secureTextEntry
-                  style={[
-                    styles.input,
-                    {
-                      color: colors.textPrimary,
-                      backgroundColor: colors.background,
-                      borderColor: colors.outlineVariant,
-                    },
-                  ]}
-                />
-
-                {localHint && (
-                  <Text style={[styles.errorText, { color: colors.error }]}>
-                    {localHint}
-                  </Text>
+                    {googleConfigIssues.map((issue) => (
+                      <Text
+                        key={issue}
+                        style={[
+                          styles.noticeText,
+                          { color: colors.onSecondaryContainer },
+                        ]}
+                      >
+                        • {issue}
+                      </Text>
+                    ))}
+                  </View>
                 )}
 
                 <Pressable
                   disabled={isSyncing}
                   onPress={() => {
-                    void handleAuthSubmit();
+                    void signInWithGoogle();
                   }}
-                  style={[
-                    styles.primaryBtn,
+                  style={({ pressed }) => [
+                    styles.googleBtn,
                     {
-                      backgroundColor: colors.primary,
-                      opacity: isSyncing ? 0.6 : 1,
+                      backgroundColor: '#FFFFFF',
+                      borderColor: colors.outlineVariant,
+                      opacity: isSyncing ? 0.65 : pressed ? 0.85 : 1,
                     },
                   ]}
                 >
-                  {isSyncing ? (
-                    <ActivityIndicator color="#FFFFFF" />
+                  {isSigningIn ? (
+                    <>
+                      <ActivityIndicator color="#1B5E20" />
+                      <Text style={styles.googleBtnText}>
+                        Đang kết nối Google...
+                      </Text>
+                    </>
                   ) : (
                     <>
-                      <MaterialIcons name="login" size={20} color="#FFFFFF" />
-                      <Text style={styles.primaryBtnText}>
-                        {mode === 'login'
-                          ? 'ĐĂNG NHẬP FIREBASE'
-                          : 'TẠO TÀI KHOẢN & ĐỒNG BỘ'}
+                      <MaterialCommunityIcons
+                        name="google"
+                        size={22}
+                        color="#EA4335"
+                      />
+                      <Text style={styles.googleBtnText}>
+                        Đăng nhập bằng Google
                       </Text>
                     </>
                   )}
                 </Pressable>
 
-                {mode === 'login' && (
-                  <Pressable
-                    onPress={() => {
-                      void handleForgotPassword();
-                    }}
-                    style={{ alignSelf: 'flex-end', paddingVertical: 2 }}
-                  >
-                    <Text style={{ color: colors.tertiary, fontSize: 13 }}>
-                      Quên mật khẩu?
-                    </Text>
-                  </Pressable>
-                )}
-
-                {hasGoogleOAuth && (
-                  <GoogleSignInButton onToken={signInGoogleToken} />
-                )}
+                <Text
+                  style={[styles.securityNote, { color: colors.textSecondary }]}
+                >
+                  Xác thực an toàn qua Firebase Auth &amp; Google Sign-In. Không
+                  cần nhập mật khẩu thủ công.
+                </Text>
               </View>
             ) : (
               <View style={{ gap: 12 }}>
@@ -380,13 +185,24 @@ export function AccountSyncModal({
                     },
                   ]}
                 >
-                  <View
-                    style={[styles.avatar, { backgroundColor: colors.primary }]}
-                  >
-                    <Text style={styles.avatarText}>
-                      {currentUser.displayName.slice(0, 1).toUpperCase()}
-                    </Text>
-                  </View>
+                  {currentUser.photoUrl ? (
+                    <Image
+                      source={{ uri: currentUser.photoUrl }}
+                      style={styles.avatarImage}
+                    />
+                  ) : (
+                    <View
+                      style={[
+                        styles.avatar,
+                        { backgroundColor: colors.primary },
+                      ]}
+                    >
+                      <Text style={styles.avatarText}>
+                        {currentUser.displayName.slice(0, 1).toUpperCase()}
+                      </Text>
+                    </View>
+                  )}
+
                   <View style={{ flex: 1 }}>
                     <View
                       style={{
@@ -441,7 +257,9 @@ export function AccountSyncModal({
                     >
                       Tổng phiếu trên máy
                     </Text>
-                    <Text style={[styles.statVal, { color: colors.textPrimary }]}>
+                    <Text
+                      style={[styles.statVal, { color: colors.textPrimary }]}
+                    >
                       {totalTicketCount} phiếu
                     </Text>
                   </View>
@@ -521,10 +339,7 @@ export function AccountSyncModal({
                   onPress={() => {
                     void restoreFromCloud();
                   }}
-                  style={[
-                    styles.outlineBtn,
-                    { borderColor: colors.tertiary },
-                  ]}
+                  style={[styles.outlineBtn, { borderColor: colors.tertiary }]}
                 >
                   <Text style={{ color: colors.tertiary, fontWeight: '700' }}>
                     Khôi phục &amp; Gộp dữ liệu từ Firestore
@@ -538,13 +353,13 @@ export function AccountSyncModal({
                   style={[styles.outlineBtn, { borderColor: colors.error }]}
                 >
                   <Text style={{ color: colors.error, fontWeight: '700' }}>
-                    Đăng xuất tài khoản
+                    Đăng xuất tài khoản Google
                   </Text>
                 </Pressable>
               </View>
             )}
 
-            {syncState.status === 'syncing' && (
+            {syncState.status === 'syncing' && !isSigningIn && (
               <View style={styles.statusBox}>
                 <Text style={[styles.statusMsg, { color: colors.primary }]}>
                   {syncState.message}
@@ -601,7 +416,7 @@ export function AccountSyncModal({
             )}
           </ScrollView>
         </View>
-      </KeyboardAvoidingView>
+      </View>
     </Modal>
   );
 }
@@ -622,28 +437,36 @@ const styles = StyleSheet.create({
   },
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   title: { fontSize: 18, fontWeight: '800' },
-  noticeBox: { borderRadius: 12, padding: 12, marginBottom: 12 },
+  noticeBox: { borderRadius: 12, padding: 12 },
   noticeTitle: { fontSize: 13, fontWeight: '800', marginBottom: 4 },
   noticeText: { fontSize: 12, lineHeight: 17 },
   infoCard: { borderRadius: 12, padding: 12 },
   infoTitle: { fontSize: 13, fontWeight: '800', marginBottom: 4 },
   infoBody: { fontSize: 12, lineHeight: 18 },
-  segmentWrap: { flexDirection: 'row', borderRadius: 10, padding: 4 },
-  segmentBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 8,
-    alignItems: 'center',
-  },
-  segmentText: { fontSize: 13, fontWeight: '700' },
-  input: {
+  googleBtn: {
+    height: 50,
+    borderRadius: 12,
     borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    height: 44,
-    fontSize: 14,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 10,
+    elevation: 2,
+    shadowColor: '#000',
+    shadowOpacity: 0.08,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
   },
-  errorText: { fontSize: 12, fontWeight: '600' },
+  googleBtnText: {
+    color: '#1F1F1F',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  securityNote: {
+    fontSize: 11,
+    textAlign: 'center',
+    lineHeight: 16,
+  },
   primaryBtn: {
     height: 48,
     borderRadius: 12,
@@ -653,16 +476,6 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   primaryBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
-  googleBtn: {
-    height: 46,
-    borderRadius: 12,
-    borderWidth: 1,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 8,
-  },
-  googleBtnText: { fontSize: 14, fontWeight: '700' },
   userCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -671,10 +484,15 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     gap: 12,
   },
+  avatarImage: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+  },
   avatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
     justifyContent: 'center',
     alignItems: 'center',
   },

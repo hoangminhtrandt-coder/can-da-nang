@@ -8,17 +8,18 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { useColorScheme } from 'react-native';
+import { AppState, useColorScheme, type AppStateStatus } from 'react-native';
 import {
   mapFirebaseAuthError,
-  registerWithEmail,
-  sendResetPassword,
-  signInWithEmail,
-  signInWithGoogleIdToken,
+  signInWithGoogleAccount,
   signOutFirebase,
   subscribeFirebaseAuth,
 } from '@/services/firebase/authService';
-import { isFirebaseConfigured } from '@/services/firebase/config';
+import {
+  getGoogleSignInIssues,
+  isFirebaseConfigured,
+  isGoogleSignInConfigured,
+} from '@/services/firebase/config';
 import {
   subscribeFirestoreTickets,
   syncWithFirestore,
@@ -48,6 +49,7 @@ interface WeighingContextValue {
   colors: AppThemeColors;
   isDark: boolean;
   isLoading: boolean;
+  isSigningIn: boolean;
   tickets: TicketWithEntries[];
   filteredTickets: TicketWithEntries[];
   selectedFilter: string;
@@ -57,6 +59,8 @@ interface WeighingContextValue {
   currentUser: CloudUserProfile | null;
   syncState: SyncState;
   isFirebaseReady: boolean;
+  isGoogleSignInReady: boolean;
+  googleConfigIssues: string[];
   setSelectedFilter: (filter: string) => void;
   setSearchQuery: (query: string) => void;
   toggleSound: () => void;
@@ -88,14 +92,7 @@ interface WeighingContextValue {
   onUndoLastBag: (ticketId: string) => Promise<void>;
   onEditEntry: (entry: WeighEntry, newWeight: number) => Promise<void>;
   onDeleteEntry: (entry: WeighEntry) => Promise<void>;
-  signInEmail: (email: string, password: string) => Promise<boolean>;
-  registerEmail: (
-    email: string,
-    password: string,
-    displayName: string
-  ) => Promise<boolean>;
-  signInGoogleToken: (idToken: string) => Promise<boolean>;
-  sendPasswordReset: (email: string) => Promise<boolean>;
+  signInWithGoogle: () => Promise<boolean>;
   signOutCloud: () => Promise<void>;
   performCloudSync: () => Promise<boolean>;
   restoreFromCloud: () => Promise<boolean>;
@@ -109,6 +106,7 @@ export function WeighingProvider({ children }: { children: React.ReactNode }) {
   const colors = isDark ? DarkThemeColors : LightThemeColors;
 
   const [isLoading, setIsLoading] = useState(true);
+  const [isSigningIn, setIsSigningIn] = useState(false);
   const [tickets, setTickets] = useState<TicketWithEntries[]>([]);
   const [selectedFilter, setSelectedFilter] = useState('Tất cả');
   const [searchQuery, setSearchQuery] = useState('');
@@ -120,6 +118,9 @@ export function WeighingProvider({ children }: { children: React.ReactNode }) {
   const isSyncingRef = useRef(false);
   const autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const currentUserRef = useRef<CloudUserProfile | null>(null);
+
+  const googleConfigIssues = useMemo(() => getGoogleSignInIssues(), []);
+  const isGoogleSignInReady = useMemo(() => isGoogleSignInConfigured(), []);
 
   useEffect(() => {
     currentUserRef.current = currentUser;
@@ -274,6 +275,17 @@ export function WeighingProvider({ children }: { children: React.ReactNode }) {
       unsubAuth();
       if (unsubSnapshot) unsubSnapshot();
     };
+  }, [runCloudSync]);
+
+  // Sync automatically when returning app to foreground
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+      const latest = currentUserRef.current;
+      if (nextState === 'active' && latest?.autoSync && !isSyncingRef.current) {
+        void runCloudSync(latest, true);
+      }
+    });
+    return () => sub.remove();
   }, [runCloudSync]);
 
   const filteredTickets = useMemo(() => {
@@ -506,87 +518,17 @@ export function WeighingProvider({ children }: { children: React.ReactNode }) {
     [isSoundEnabled, refreshTickets, scheduleAutoSync]
   );
 
-  const signInEmail = useCallback(
-    async (email: string, password: string): Promise<boolean> => {
-      setSyncState({
-        status: 'syncing',
-        message: 'Đang đăng nhập Firebase Auth...',
-        progress: 0.25,
-      });
-      try {
-        const profile = await signInWithEmail(email, password);
-        setCurrentUser(profile);
-        await runCloudSync(profile, false);
-        return true;
-      } catch (err) {
-        setSyncState({
-          status: 'error',
-          errorMessage: mapFirebaseAuthError(err),
-        });
-        return false;
-      }
-    },
-    [runCloudSync]
-  );
-
-  const registerEmail = useCallback(
-    async (
-      email: string,
-      password: string,
-      displayName: string
-    ): Promise<boolean> => {
-      setSyncState({
-        status: 'syncing',
-        message: 'Đang đăng ký tài khoản Firebase...',
-        progress: 0.25,
-      });
-      try {
-        const profile = await registerWithEmail(email, password, displayName);
-        setCurrentUser(profile);
-        await runCloudSync(profile, false);
-        return true;
-      } catch (err) {
-        setSyncState({
-          status: 'error',
-          errorMessage: mapFirebaseAuthError(err),
-        });
-        return false;
-      }
-    },
-    [runCloudSync]
-  );
-
-  const signInGoogleToken = useCallback(
-    async (idToken: string): Promise<boolean> => {
-      setSyncState({
-        status: 'syncing',
-        message: 'Đang xác thực Google với Firebase...',
-        progress: 0.25,
-      });
-      try {
-        const profile = await signInWithGoogleIdToken(idToken);
-        setCurrentUser(profile);
-        await runCloudSync(profile, false);
-        return true;
-      } catch (err) {
-        setSyncState({
-          status: 'error',
-          errorMessage: mapFirebaseAuthError(err),
-        });
-        return false;
-      }
-    },
-    [runCloudSync]
-  );
-
-  const sendPasswordReset = useCallback(async (email: string): Promise<boolean> => {
+  const signInWithGoogle = useCallback(async (): Promise<boolean> => {
+    setIsSigningIn(true);
+    setSyncState({
+      status: 'syncing',
+      message: 'Đang mở cửa sổ đăng nhập Google...',
+      progress: 0.2,
+    });
     try {
-      await sendResetPassword(email);
-      setSyncState({
-        status: 'success',
-        message: `Đã gửi email khôi phục mật khẩu tới ${email.trim()}.`,
-        timestamp: Date.now(),
-      });
+      const profile = await signInWithGoogleAccount();
+      setCurrentUser(profile);
+      await runCloudSync(profile, false);
       return true;
     } catch (err) {
       setSyncState({
@@ -594,8 +536,10 @@ export function WeighingProvider({ children }: { children: React.ReactNode }) {
         errorMessage: mapFirebaseAuthError(err),
       });
       return false;
+    } finally {
+      setIsSigningIn(false);
     }
-  }, []);
+  }, [runCloudSync]);
 
   const signOutCloud = useCallback(async () => {
     await signOutFirebase();
@@ -608,7 +552,7 @@ export function WeighingProvider({ children }: { children: React.ReactNode }) {
     if (!user) {
       setSyncState({
         status: 'error',
-        errorMessage: 'Vui lòng đăng nhập Firebase để đồng bộ.',
+        errorMessage: 'Vui lòng đăng nhập Google để đồng bộ dữ liệu.',
       });
       return false;
     }
@@ -620,7 +564,7 @@ export function WeighingProvider({ children }: { children: React.ReactNode }) {
     if (!user) {
       setSyncState({
         status: 'error',
-        errorMessage: 'Vui lòng đăng nhập Firebase để khôi phục dữ liệu.',
+        errorMessage: 'Vui lòng đăng nhập Google để khôi phục dữ liệu.',
       });
       return false;
     }
@@ -632,6 +576,7 @@ export function WeighingProvider({ children }: { children: React.ReactNode }) {
       colors,
       isDark,
       isLoading,
+      isSigningIn,
       tickets,
       filteredTickets,
       selectedFilter,
@@ -641,6 +586,8 @@ export function WeighingProvider({ children }: { children: React.ReactNode }) {
       currentUser,
       syncState,
       isFirebaseReady: isFirebaseConfigured(),
+      isGoogleSignInReady,
+      googleConfigIssues,
       setSelectedFilter,
       setSearchQuery,
       toggleSound,
@@ -662,10 +609,7 @@ export function WeighingProvider({ children }: { children: React.ReactNode }) {
       onUndoLastBag,
       onEditEntry,
       onDeleteEntry,
-      signInEmail,
-      registerEmail,
-      signInGoogleToken,
-      sendPasswordReset,
+      signInWithGoogle,
       signOutCloud,
       performCloudSync,
       restoreFromCloud,
@@ -674,6 +618,7 @@ export function WeighingProvider({ children }: { children: React.ReactNode }) {
       colors,
       isDark,
       isLoading,
+      isSigningIn,
       tickets,
       filteredTickets,
       selectedFilter,
@@ -682,6 +627,8 @@ export function WeighingProvider({ children }: { children: React.ReactNode }) {
       currentNumpadInput,
       currentUser,
       syncState,
+      isGoogleSignInReady,
+      googleConfigIssues,
       toggleSound,
       setAutoSync,
       resetSyncState,
@@ -701,10 +648,7 @@ export function WeighingProvider({ children }: { children: React.ReactNode }) {
       onUndoLastBag,
       onEditEntry,
       onDeleteEntry,
-      signInEmail,
-      registerEmail,
-      signInGoogleToken,
-      sendPasswordReset,
+      signInWithGoogle,
       signOutCloud,
       performCloudSync,
       restoreFromCloud,

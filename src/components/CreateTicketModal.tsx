@@ -1,6 +1,7 @@
 import { MaterialIcons } from '@expo/vector-icons';
 import React, { useState } from 'react';
 import {
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -10,13 +11,19 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { KeyboardDoneAccessory } from '@/components/KeyboardDoneAccessory';
 import { useWeighing } from '@/context/WeighingContext';
+import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
 import {
   COMMODITY_CATEGORIES,
   type CommodityCategory,
   type CreateTicketInput,
 } from '@/types/weighing';
+
+const CREATE_TICKET_KBD_ID = 'create_ticket_kbd_done';
 
 interface CreateTicketModalProps {
   visible: boolean;
@@ -30,6 +37,9 @@ export function CreateTicketModal({
   onCreate,
 }: CreateTicketModalProps) {
   const { colors } = useWeighing();
+  const insets = useSafeAreaInsets();
+  const keyboardHeight = useKeyboardHeight();
+  const { height: windowHeight } = useWindowDimensions();
 
   const [selectedCategory, setSelectedCategory] = useState<CommodityCategory>(
     COMMODITY_CATEGORIES[0]!
@@ -86,6 +96,7 @@ export function CreateTicketModal({
 
   const handleSubmit = async () => {
     if (isSubmitting) return;
+    Keyboard.dismiss();
     setIsSubmitting(true);
     try {
       const cleanCustomer = customerName.trim() || 'Khách hàng';
@@ -113,6 +124,281 @@ export function CreateTicketModal({
     }
   };
 
+  const dialogMaxHeight =
+    keyboardHeight > 0
+      ? Math.max(260, windowHeight - keyboardHeight - insets.top - 24)
+      : windowHeight * 0.88;
+
+  const dialogContent = (
+    <Pressable
+      style={[
+        styles.overlay,
+        Platform.OS === 'android' && keyboardHeight > 0
+          ? { paddingBottom: keyboardHeight + 12 }
+          : null,
+      ]}
+      onPress={() => Keyboard.dismiss()}
+    >
+      <Pressable
+        onPress={(e) => e.stopPropagation()}
+        style={[
+          styles.dialog,
+          {
+            backgroundColor: colors.surface,
+            borderColor: colors.outlineVariant,
+            maxHeight: dialogMaxHeight,
+          },
+        ]}
+      >
+        <View style={styles.header}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.title, { color: colors.primary }]}>
+              Tạo phiếu cân mới
+            </Text>
+            <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+              Nhập thông tin ban đầu để tự động tính tiền
+            </Text>
+          </View>
+          {keyboardHeight > 0 && (
+            <Pressable
+              onPress={() => Keyboard.dismiss()}
+              hitSlop={8}
+              style={[
+                styles.hideKbdPill,
+                { backgroundColor: colors.primaryContainer },
+              ]}
+            >
+              <Text style={[styles.hideKbdText, { color: colors.primary }]}>
+                Ẩn phím
+              </Text>
+            </Pressable>
+          )}
+          <Pressable
+            onPress={() => {
+              Keyboard.dismiss();
+              onDismiss();
+            }}
+            hitSlop={10}
+            style={styles.closeBtn}
+          >
+            <MaterialIcons
+              name="close"
+              size={24}
+              color={colors.textSecondary}
+            />
+          </Pressable>
+        </View>
+
+        <ScrollView
+          style={{ flexShrink: 1 }}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          automaticallyAdjustKeyboardInsets
+          contentContainerStyle={styles.scrollContent}
+        >
+          <Text style={[styles.sectionLabel, { color: colors.primary }]}>
+            CHỌN MẶT HÀNG CÂN
+          </Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.chipRow}
+          >
+            {COMMODITY_CATEGORIES.map((cat) => {
+              const selected = selectedCategory.id === cat.id;
+              return (
+                <Pressable
+                  key={cat.id}
+                  onPress={() => handleCategorySelect(cat)}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: selected
+                        ? colors.primary
+                        : colors.surfaceVariant,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.chipText,
+                      { color: selected ? '#FFFFFF' : colors.textPrimary },
+                    ]}
+                  >
+                    {cat.icon} {cat.displayName}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          <FieldInput
+            label="Tên phiếu cân"
+            value={title}
+            onChangeText={setTitle}
+            placeholder="Ví dụ: Cân lúa vụ Hè Thu"
+            colors={colors}
+          />
+
+          <FieldInput
+            label="Tên khách hàng / Chủ hàng *"
+            value={customerName}
+            onChangeText={setCustomerName}
+            placeholder="Ví dụ: Nguyễn Văn An"
+            colors={colors}
+          />
+
+          <View style={styles.twoCol}>
+            <View style={{ flex: 1 }}>
+              <FieldInput
+                label="Số điện thoại"
+                value={customerPhone}
+                onChangeText={setCustomerPhone}
+                placeholder="0912..."
+                keyboardType="phone-pad"
+                accessoryID={CREATE_TICKET_KBD_ID}
+                colors={colors}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <FieldInput
+                label="Giống / Quy cách"
+                value={variety}
+                onChangeText={setVariety}
+                placeholder="ST25, Robusta..."
+                colors={colors}
+              />
+            </View>
+          </View>
+
+          <View style={styles.twoCol}>
+            <View style={{ flex: 1.2 }}>
+              <FieldInput
+                label="Đơn giá (đ/kg) *"
+                value={unitPriceText}
+                onChangeText={setUnitPriceText}
+                placeholder="8500"
+                keyboardType="numeric"
+                accessoryID={CREATE_TICKET_KBD_ID}
+                colors={colors}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <FieldInput
+                label="Trừ bì (kg/bao)"
+                value={tareText}
+                onChangeText={setTareText}
+                placeholder="0.8"
+                keyboardType="decimal-pad"
+                accessoryID={CREATE_TICKET_KBD_ID}
+                colors={colors}
+              />
+            </View>
+          </View>
+
+          <View style={styles.twoCol}>
+            <View style={{ flex: 1 }}>
+              <FieldInput
+                label="Trừ độ ẩm (%)"
+                value={moistureText}
+                onChangeText={setMoistureText}
+                placeholder="0"
+                keyboardType="decimal-pad"
+                accessoryID={CREATE_TICKET_KBD_ID}
+                colors={colors}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <FieldInput
+                label="Tiền đặt cọc (đ)"
+                value={depositText}
+                onChangeText={setDepositText}
+                placeholder="0"
+                keyboardType="numeric"
+                accessoryID={CREATE_TICKET_KBD_ID}
+                colors={colors}
+              />
+            </View>
+          </View>
+
+          <View style={styles.twoCol}>
+            <View style={{ flex: 1 }}>
+              <FieldInput
+                label="Công bốc xếp (đ)"
+                value={laborText}
+                onChangeText={setLaborText}
+                placeholder="0"
+                keyboardType="numeric"
+                accessoryID={CREATE_TICKET_KBD_ID}
+                colors={colors}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <FieldInput
+                label="Thưởng thêm (đ)"
+                value={bonusText}
+                onChangeText={setBonusText}
+                placeholder="0"
+                keyboardType="numeric"
+                accessoryID={CREATE_TICKET_KBD_ID}
+                colors={colors}
+              />
+            </View>
+          </View>
+
+          <FieldInput
+            label="Địa điểm cân / Địa chỉ"
+            value={address}
+            onChangeText={setAddress}
+            placeholder="Ấp, xã, huyện..."
+            colors={colors}
+          />
+
+          <FieldInput
+            label="Ghi chú"
+            value={note}
+            onChangeText={setNote}
+            placeholder="Ghi chú thêm về lô hàng"
+            multiline
+            colors={colors}
+          />
+        </ScrollView>
+
+        <View style={styles.footer}>
+          <Pressable
+            onPress={() => {
+              Keyboard.dismiss();
+              onDismiss();
+            }}
+            style={[styles.cancelBtn, { borderColor: colors.outlineVariant }]}
+          >
+            <Text style={[styles.cancelText, { color: colors.textSecondary }]}>
+              Hủy
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              void handleSubmit();
+            }}
+            disabled={isSubmitting}
+            style={[
+              styles.submitBtn,
+              {
+                backgroundColor: colors.primary,
+                opacity: isSubmitting ? 0.6 : 1,
+              },
+            ]}
+          >
+            <MaterialIcons name="scale" size={20} color="#FFFFFF" />
+            <Text style={styles.submitText}>Bắt đầu cân</Text>
+          </Pressable>
+        </View>
+      </Pressable>
+    </Pressable>
+  );
+
   return (
     <Modal
       visible={visible}
@@ -120,231 +406,17 @@ export function CreateTicketModal({
       transparent
       onRequestClose={onDismiss}
     >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.overlay}
-      >
-        <View
-          style={[
-            styles.dialog,
-            {
-              backgroundColor: colors.surface,
-              borderColor: colors.outlineVariant,
-            },
-          ]}
-        >
-          <View style={styles.header}>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.title, { color: colors.primary }]}>
-                Tạo phiếu cân mới
-              </Text>
-              <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-                Nhập thông tin ban đầu để tự động tính tiền
-              </Text>
-            </View>
-            <Pressable onPress={onDismiss} hitSlop={10} style={styles.closeBtn}>
-              <MaterialIcons
-                name="close"
-                size={24}
-                color={colors.textSecondary}
-              />
-            </Pressable>
-          </View>
-
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={styles.scrollContent}
-          >
-            <Text style={[styles.sectionLabel, { color: colors.primary }]}>
-              CHỌN MẶT HÀNG CÂN
-            </Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.chipRow}
-            >
-              {COMMODITY_CATEGORIES.map((cat) => {
-                const selected = selectedCategory.id === cat.id;
-                return (
-                  <Pressable
-                    key={cat.id}
-                    onPress={() => handleCategorySelect(cat)}
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: selected
-                          ? colors.primary
-                          : colors.surfaceVariant,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        { color: selected ? '#FFFFFF' : colors.textPrimary },
-                      ]}
-                    >
-                      {cat.icon} {cat.displayName}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-
-            <FieldInput
-              label="Tên phiếu cân"
-              value={title}
-              onChangeText={setTitle}
-              placeholder="Ví dụ: Cân lúa vụ Hè Thu"
-              colors={colors}
-            />
-
-            <FieldInput
-              label="Tên khách hàng / Chủ hàng *"
-              value={customerName}
-              onChangeText={setCustomerName}
-              placeholder="Ví dụ: Nguyễn Văn An"
-              colors={colors}
-            />
-
-            <View style={styles.twoCol}>
-              <View style={{ flex: 1 }}>
-                <FieldInput
-                  label="Số điện thoại"
-                  value={customerPhone}
-                  onChangeText={setCustomerPhone}
-                  placeholder="0912..."
-                  keyboardType="phone-pad"
-                  colors={colors}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <FieldInput
-                  label="Giống / Quy cách"
-                  value={variety}
-                  onChangeText={setVariety}
-                  placeholder="ST25, Robusta..."
-                  colors={colors}
-                />
-              </View>
-            </View>
-
-            <View style={styles.twoCol}>
-              <View style={{ flex: 1.2 }}>
-                <FieldInput
-                  label="Đơn giá (đ/kg) *"
-                  value={unitPriceText}
-                  onChangeText={setUnitPriceText}
-                  placeholder="8500"
-                  keyboardType="numeric"
-                  colors={colors}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <FieldInput
-                  label="Trừ bì (kg/bao)"
-                  value={tareText}
-                  onChangeText={setTareText}
-                  placeholder="0.8"
-                  keyboardType="decimal-pad"
-                  colors={colors}
-                />
-              </View>
-            </View>
-
-            <View style={styles.twoCol}>
-              <View style={{ flex: 1 }}>
-                <FieldInput
-                  label="Trừ độ ẩm (%)"
-                  value={moistureText}
-                  onChangeText={setMoistureText}
-                  placeholder="0"
-                  keyboardType="decimal-pad"
-                  colors={colors}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <FieldInput
-                  label="Tiền đặt cọc (đ)"
-                  value={depositText}
-                  onChangeText={setDepositText}
-                  placeholder="0"
-                  keyboardType="numeric"
-                  colors={colors}
-                />
-              </View>
-            </View>
-
-            <View style={styles.twoCol}>
-              <View style={{ flex: 1 }}>
-                <FieldInput
-                  label="Công bốc xếp (đ)"
-                  value={laborText}
-                  onChangeText={setLaborText}
-                  placeholder="0"
-                  keyboardType="numeric"
-                  colors={colors}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <FieldInput
-                  label="Thưởng thêm (đ)"
-                  value={bonusText}
-                  onChangeText={setBonusText}
-                  placeholder="0"
-                  keyboardType="numeric"
-                  colors={colors}
-                />
-              </View>
-            </View>
-
-            <FieldInput
-              label="Địa điểm cân / Địa chỉ"
-              value={address}
-              onChangeText={setAddress}
-              placeholder="Ấp, xã, huyện..."
-              colors={colors}
-            />
-
-            <FieldInput
-              label="Ghi chú"
-              value={note}
-              onChangeText={setNote}
-              placeholder="Ghi chú thêm về lô hàng"
-              multiline
-              colors={colors}
-            />
-          </ScrollView>
-
-          <View style={styles.footer}>
-            <Pressable
-              onPress={onDismiss}
-              style={[styles.cancelBtn, { borderColor: colors.outlineVariant }]}
-            >
-              <Text style={[styles.cancelText, { color: colors.textSecondary }]}>
-                Hủy
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                void handleSubmit();
-              }}
-              disabled={isSubmitting}
-              style={[
-                styles.submitBtn,
-                {
-                  backgroundColor: colors.primary,
-                  opacity: isSubmitting ? 0.6 : 1,
-                },
-              ]}
-            >
-              <MaterialIcons name="scale" size={20} color="#FFFFFF" />
-              <Text style={styles.submitText}>Bắt đầu cân</Text>
-            </Pressable>
-          </View>
-        </View>
-      </KeyboardAvoidingView>
+      {Platform.OS === 'ios' ? (
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+          {dialogContent}
+        </KeyboardAvoidingView>
+      ) : (
+        dialogContent
+      )}
+      <KeyboardDoneAccessory
+        nativeID={CREATE_TICKET_KBD_ID}
+        accentColor={colors.primary}
+      />
     </Modal>
   );
 }
@@ -356,6 +428,7 @@ function FieldInput({
   placeholder,
   keyboardType,
   multiline,
+  accessoryID,
   colors,
 }: {
   label: string;
@@ -364,6 +437,7 @@ function FieldInput({
   placeholder?: string;
   keyboardType?: 'default' | 'numeric' | 'decimal-pad' | 'phone-pad';
   multiline?: boolean;
+  accessoryID?: string;
   colors: ReturnType<typeof useWeighing>['colors'];
 }) {
   return (
@@ -379,6 +453,10 @@ function FieldInput({
         keyboardType={keyboardType}
         multiline={multiline}
         numberOfLines={multiline ? 2 : 1}
+        returnKeyType={multiline ? 'default' : 'done'}
+        inputAccessoryViewID={
+          Platform.OS === 'ios' && accessoryID ? accessoryID : undefined
+        }
         style={[
           styles.input,
           {
@@ -401,7 +479,6 @@ const styles = StyleSheet.create({
     padding: 14,
   },
   dialog: {
-    maxHeight: '90%',
     borderRadius: 20,
     borderWidth: 1,
     padding: 18,
@@ -410,9 +487,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     marginBottom: 10,
+    gap: 8,
   },
   title: { fontSize: 20, fontWeight: '800' },
   subtitle: { fontSize: 12, marginTop: 2 },
+  hideKbdPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  hideKbdText: { fontSize: 12, fontWeight: '700' },
   closeBtn: { padding: 4 },
   scrollContent: { paddingBottom: 10 },
   sectionLabel: {

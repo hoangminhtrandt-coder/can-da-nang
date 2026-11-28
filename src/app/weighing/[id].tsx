@@ -1,7 +1,15 @@
 import { MaterialIcons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentRef,
+} from 'react';
 import {
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -10,18 +18,28 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { KeyboardDoneAccessory } from '@/components/KeyboardDoneAccessory';
 import { useWeighing } from '@/context/WeighingContext';
+import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
 import type { WeighEntry } from '@/types/weighing';
 import { CurrencyUtils } from '@/utils/currency';
 
 const QUICK_WEIGHTS = [50, 55, 60, 65, 70] as const;
+const CONFIG_KBD_ID = 'weighing_config_kbd_done';
+const EDIT_BAG_KBD_ID = 'weighing_edit_bag_kbd_done';
 
 export default function WeighingScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const keyboardHeight = useKeyboardHeight();
+  const { height: windowHeight } = useWindowDimensions();
+  const tallyScrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const prevBagCountRef = useRef<number>(0);
+
   const {
     colors,
     getTicketById,
@@ -57,6 +75,16 @@ export default function WeighingScreen() {
   useEffect(() => {
     clearNumpadSilent();
   }, [id, clearNumpadSilent]);
+
+  useEffect(() => {
+    const bagCount = ticketWithEntries?.bagCount ?? 0;
+    if (bagCount > prevBagCountRef.current) {
+      setTimeout(() => {
+        tallyScrollRef.current?.scrollToEnd({ animated: true });
+      }, 60);
+    }
+    prevBagCountRef.current = bagCount;
+  }, [ticketWithEntries?.bagCount]);
 
   const groupsOf5 = useMemo(() => {
     if (!ticketWithEntries) return [];
@@ -101,6 +129,7 @@ export default function WeighingScreen() {
   };
 
   const handleSaveConfig = async () => {
+    Keyboard.dismiss();
     const parseVal = (raw: string, fallback: number) => {
       const n = Number.parseFloat(raw.replace(',', '.').trim());
       return Number.isFinite(n) && n >= 0 ? n : fallback;
@@ -115,6 +144,226 @@ export default function WeighingScreen() {
     });
     setShowConfigModal(false);
   };
+
+  const configMaxHeight =
+    keyboardHeight > 0
+      ? Math.max(240, windowHeight - keyboardHeight - insets.top - 24)
+      : windowHeight * 0.84;
+
+  const configModalInner = (
+    <Pressable
+      style={[
+        styles.modalBackdrop,
+        Platform.OS === 'android' && keyboardHeight > 0
+          ? { paddingBottom: keyboardHeight + 12 }
+          : null,
+      ]}
+      onPress={() => Keyboard.dismiss()}
+    >
+      <Pressable
+        onPress={(e) => e.stopPropagation()}
+        style={[
+          styles.modalCard,
+          { backgroundColor: colors.surface, maxHeight: configMaxHeight },
+        ]}
+      >
+        <View style={styles.modalHeader}>
+          <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
+            Chỉnh sửa đơn giá &amp; khấu trừ
+          </Text>
+          {keyboardHeight > 0 && (
+            <Pressable
+              onPress={() => Keyboard.dismiss()}
+              hitSlop={8}
+              style={[
+                styles.hideKbdPill,
+                { backgroundColor: colors.primaryContainer },
+              ]}
+            >
+              <Text style={[styles.hideKbdText, { color: colors.primary }]}>
+                Ẩn phím
+              </Text>
+            </Pressable>
+          )}
+        </View>
+
+        <ScrollView
+          style={{ flexShrink: 1 }}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          automaticallyAdjustKeyboardInsets
+          showsVerticalScrollIndicator={false}
+        >
+          <ConfigInput
+            label="Đơn giá (đ/kg)"
+            value={priceInput}
+            onChangeText={setPriceInput}
+            accessoryID={CONFIG_KBD_ID}
+            colors={colors}
+          />
+          <ConfigInput
+            label="Trừ bì quy định (kg/bao)"
+            value={tareInput}
+            onChangeText={setTareInput}
+            accessoryID={CONFIG_KBD_ID}
+            colors={colors}
+          />
+          <ConfigInput
+            label="Trừ độ ẩm (%)"
+            value={moistureInput}
+            onChangeText={setMoistureInput}
+            accessoryID={CONFIG_KBD_ID}
+            colors={colors}
+          />
+          <ConfigInput
+            label="Tiền đặt cọc (đ)"
+            value={depositInput}
+            onChangeText={setDepositInput}
+            accessoryID={CONFIG_KBD_ID}
+            colors={colors}
+          />
+          <ConfigInput
+            label="Công bốc xếp (đ)"
+            value={laborInput}
+            onChangeText={setLaborInput}
+            accessoryID={CONFIG_KBD_ID}
+            colors={colors}
+          />
+          <ConfigInput
+            label="Thưởng thêm (đ)"
+            value={bonusInput}
+            onChangeText={setBonusInput}
+            accessoryID={CONFIG_KBD_ID}
+            colors={colors}
+          />
+        </ScrollView>
+
+        <View style={styles.modalActions}>
+          <Pressable
+            onPress={() => {
+              Keyboard.dismiss();
+              setShowConfigModal(false);
+            }}
+            style={[
+              styles.modalBtn,
+              { borderColor: colors.outlineVariant, borderWidth: 1 },
+            ]}
+          >
+            <Text style={{ color: colors.textSecondary, fontWeight: '700' }}>
+              Hủy
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              void handleSaveConfig();
+            }}
+            style={[styles.modalBtn, { backgroundColor: colors.primary }]}
+          >
+            <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>
+              Lưu cập nhật
+            </Text>
+          </Pressable>
+        </View>
+      </Pressable>
+    </Pressable>
+  );
+
+  const editBagInner = (
+    <Pressable
+      style={[
+        styles.modalBackdrop,
+        Platform.OS === 'android' && keyboardHeight > 0
+          ? { paddingBottom: keyboardHeight + 12 }
+          : null,
+      ]}
+      onPress={() => Keyboard.dismiss()}
+    >
+      <Pressable
+        onPress={(e) => e.stopPropagation()}
+        style={[styles.modalCard, { backgroundColor: colors.surface }]}
+      >
+        <View style={styles.modalHeader}>
+          <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
+            Chỉnh sửa Bao #{entryToEdit?.bagIndex}
+          </Text>
+          {keyboardHeight > 0 && (
+            <Pressable
+              onPress={() => Keyboard.dismiss()}
+              hitSlop={8}
+              style={[
+                styles.hideKbdPill,
+                { backgroundColor: colors.primaryContainer },
+              ]}
+            >
+              <Text style={[styles.hideKbdText, { color: colors.primary }]}>
+                Ẩn phím
+              </Text>
+            </Pressable>
+          )}
+        </View>
+
+        <ConfigInput
+          label="Khối lượng (kg)"
+          value={editWeightInput}
+          onChangeText={setEditWeightInput}
+          accessoryID={EDIT_BAG_KBD_ID}
+          autoFocus
+          colors={colors}
+        />
+
+        <View style={styles.modalActions}>
+          <Pressable
+            onPress={async () => {
+              Keyboard.dismiss();
+              if (entryToEdit) {
+                await onDeleteEntry(entryToEdit);
+              }
+              setEntryToEdit(null);
+            }}
+            style={[
+              styles.modalBtn,
+              { backgroundColor: colors.errorContainer },
+            ]}
+          >
+            <Text style={{ color: colors.error, fontWeight: '800' }}>
+              Xóa bao
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              Keyboard.dismiss();
+              setEntryToEdit(null);
+            }}
+            style={[
+              styles.modalBtn,
+              { borderColor: colors.outlineVariant, borderWidth: 1 },
+            ]}
+          >
+            <Text style={{ color: colors.textSecondary, fontWeight: '700' }}>
+              Đóng
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={async () => {
+              Keyboard.dismiss();
+              const w = Number.parseFloat(
+                editWeightInput.replace(',', '.').trim()
+              );
+              if (entryToEdit && Number.isFinite(w) && w > 0) {
+                await onEditEntry(entryToEdit, w);
+              }
+              setEntryToEdit(null);
+            }}
+            style={[styles.modalBtn, { backgroundColor: colors.primary }]}
+          >
+            <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>
+              Cập nhật
+            </Text>
+          </Pressable>
+        </View>
+      </Pressable>
+    </Pressable>
+  );
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -201,8 +450,10 @@ export default function WeighingScreen() {
 
       {/* Bag Tally List (5 bags per group) */}
       <ScrollView
+        ref={tallyScrollRef}
         style={styles.tallyScroll}
         contentContainerStyle={styles.tallyContent}
+        keyboardShouldPersistTaps="handled"
       >
         {groupsOf5.length === 0 ? (
           <View style={styles.tallyEmpty}>
@@ -332,7 +583,8 @@ export default function WeighingScreen() {
             BAO #{ticketWithEntries.bagCount + 1}
           </Text>
           <Text style={styles.lcdTareLabel}>
-            Bì: -{t.tarePerBag} kg{t.moisturePercent > 0 ? ` • Ẩm: ${t.moisturePercent}%` : ''}
+            Bì: -{t.tarePerBag} kg
+            {t.moisturePercent > 0 ? ` • Ẩm: ${t.moisturePercent}%` : ''}
           </Text>
         </View>
         <View style={styles.lcdRight}>
@@ -442,146 +694,44 @@ export default function WeighingScreen() {
         </View>
       </View>
 
-      {/* Edit Ticket Config Modal */}
+      {/* Edit Ticket Config Modal (Keyboard Safe) */}
       <Modal
         visible={showConfigModal}
         transparent
         animationType="fade"
         onRequestClose={() => setShowConfigModal(false)}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: colors.surface }]}>
-            <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
-              Chỉnh sửa đơn giá &amp; khấu trừ
-            </Text>
-            <ScrollView style={{ maxHeight: 380 }}>
-              <ConfigInput
-                label="Đơn giá (đ/kg)"
-                value={priceInput}
-                onChangeText={setPriceInput}
-                colors={colors}
-              />
-              <ConfigInput
-                label="Trừ bì quy định (kg/bao)"
-                value={tareInput}
-                onChangeText={setTareInput}
-                colors={colors}
-              />
-              <ConfigInput
-                label="Trừ độ ẩm (%)"
-                value={moistureInput}
-                onChangeText={setMoistureInput}
-                colors={colors}
-              />
-              <ConfigInput
-                label="Tiền đặt cọc (đ)"
-                value={depositInput}
-                onChangeText={setDepositInput}
-                colors={colors}
-              />
-              <ConfigInput
-                label="Công bốc xếp (đ)"
-                value={laborInput}
-                onChangeText={setLaborInput}
-                colors={colors}
-              />
-              <ConfigInput
-                label="Thưởng thêm (đ)"
-                value={bonusInput}
-                onChangeText={setBonusInput}
-                colors={colors}
-              />
-            </ScrollView>
-            <View style={styles.modalActions}>
-              <Pressable
-                onPress={() => setShowConfigModal(false)}
-                style={[
-                  styles.modalBtn,
-                  { borderColor: colors.outlineVariant, borderWidth: 1 },
-                ]}
-              >
-                <Text style={{ color: colors.textSecondary, fontWeight: '700' }}>
-                  Hủy
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={handleSaveConfig}
-                style={[styles.modalBtn, { backgroundColor: colors.primary }]}
-              >
-                <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>
-                  Lưu cập nhật
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        </View>
+        {Platform.OS === 'ios' ? (
+          <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+            {configModalInner}
+          </KeyboardAvoidingView>
+        ) : (
+          configModalInner
+        )}
+        <KeyboardDoneAccessory
+          nativeID={CONFIG_KBD_ID}
+          accentColor={colors.primary}
+        />
       </Modal>
 
-      {/* Edit/Delete Bag Modal */}
+      {/* Edit/Delete Bag Modal (Keyboard Safe) */}
       <Modal
         visible={entryToEdit !== null}
         transparent
         animationType="fade"
         onRequestClose={() => setEntryToEdit(null)}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: colors.surface }]}>
-            <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
-              Chỉnh sửa Bao #{entryToEdit?.bagIndex}
-            </Text>
-            <ConfigInput
-              label="Khối lượng (kg)"
-              value={editWeightInput}
-              onChangeText={setEditWeightInput}
-              colors={colors}
-            />
-            <View style={styles.modalActions}>
-              <Pressable
-                onPress={async () => {
-                  if (entryToEdit) {
-                    await onDeleteEntry(entryToEdit);
-                  }
-                  setEntryToEdit(null);
-                }}
-                style={[
-                  styles.modalBtn,
-                  { backgroundColor: colors.errorContainer },
-                ]}
-              >
-                <Text style={{ color: colors.error, fontWeight: '800' }}>
-                  Xóa bao
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => setEntryToEdit(null)}
-                style={[
-                  styles.modalBtn,
-                  { borderColor: colors.outlineVariant, borderWidth: 1 },
-                ]}
-              >
-                <Text style={{ color: colors.textSecondary, fontWeight: '700' }}>
-                  Đóng
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={async () => {
-                  const w = Number.parseFloat(
-                    editWeightInput.replace(',', '.').trim()
-                  );
-                  if (entryToEdit && Number.isFinite(w) && w > 0) {
-                    await onEditEntry(entryToEdit, w);
-                  }
-                  setEntryToEdit(null);
-                }}
-                style={[styles.modalBtn, { backgroundColor: colors.primary }]}
-              >
-                <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>
-                  Cập nhật
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        </View>
+        {Platform.OS === 'ios' ? (
+          <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+            {editBagInner}
+          </KeyboardAvoidingView>
+        ) : (
+          editBagInner
+        )}
+        <KeyboardDoneAccessory
+          nativeID={EDIT_BAG_KBD_ID}
+          accentColor={colors.primary}
+        />
       </Modal>
     </View>
   );
@@ -652,11 +802,15 @@ function ConfigInput({
   label,
   value,
   onChangeText,
+  accessoryID,
+  autoFocus = false,
   colors,
 }: {
   label: string;
   value: string;
   onChangeText: (v: string) => void;
+  accessoryID: string;
+  autoFocus?: boolean;
   colors: ReturnType<typeof useWeighing>['colors'];
 }) {
   return (
@@ -675,6 +829,9 @@ function ConfigInput({
         value={value}
         onChangeText={onChangeText}
         keyboardType="decimal-pad"
+        inputAccessoryViewID={Platform.OS === 'ios' ? accessoryID : undefined}
+        autoFocus={autoFocus}
+        selectTextOnFocus
         style={{
           borderWidth: 1,
           borderColor: colors.outlineVariant,
@@ -833,21 +990,37 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.55)',
     justifyContent: 'center',
-    padding: 20,
+    padding: 18,
   },
   modalCard: {
     borderRadius: 18,
     padding: 18,
   },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 10,
+  },
   modalTitle: {
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '800',
-    marginBottom: 12,
+    flex: 1,
+  },
+  hideKbdPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  hideKbdText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   modalActions: {
     flexDirection: 'row',
     gap: 8,
-    marginTop: 10,
+    paddingTop: 10,
   },
   modalBtn: {
     flex: 1,

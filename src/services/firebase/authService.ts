@@ -1,55 +1,53 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
-  createUserWithEmailAndPassword,
+  GoogleSignin,
+  isCancelledResponse,
+  isErrorWithCode,
+  isSuccessResponse,
+  statusCodes,
+} from '@react-native-google-signin/google-signin';
+import {
   GoogleAuthProvider,
   onAuthStateChanged,
-  sendPasswordResetEmail,
   signInWithCredential,
-  signInWithEmailAndPassword,
   signOut,
-  updateProfile,
+  type Auth,
+  type AuthProvider,
   type User,
+  type UserCredential,
 } from 'firebase/auth';
-import { getFirebaseServices, isFirebaseConfigured } from '@/services/firebase/config';
+import { Platform } from 'react-native';
+import {
+  getFirebaseServices,
+  getGoogleOAuthClientIds,
+  getGoogleSignInIssues,
+  isFirebaseConfigured,
+} from '@/services/firebase/config';
 import type { CloudUserProfile } from '@/types/weighing';
 
-interface StoredSyncPrefs {
-  lastSyncTime: number;
-  autoSync: boolean;
-}
+let googleConfigured = false;
 
-function prefsKey(uid: string): string {
-  return `cloud_sync_prefs_${uid}`;
-}
-
-export async function loadUserSyncPrefs(uid: string): Promise<StoredSyncPrefs> {
-  try {
-    const raw = await AsyncStorage.getItem(prefsKey(uid));
-    if (!raw) return { lastSyncTime: 0, autoSync: true };
-    const parsed = JSON.parse(raw) as Partial<StoredSyncPrefs>;
-    return {
-      lastSyncTime: Number(parsed.lastSyncTime) || 0,
-      autoSync: parsed.autoSync ?? true,
-    };
-  } catch {
-    return { lastSyncTime: 0, autoSync: true };
+export function configureGoogleSignIn(): void {
+  if (Platform.OS === 'web' || googleConfigured) {
+    return;
   }
-}
-
-export async function saveUserSyncPrefs(
-  uid: string,
-  prefs: StoredSyncPrefs
-): Promise<void> {
-  try {
-    await AsyncStorage.setItem(prefsKey(uid), JSON.stringify(prefs));
-  } catch {
-    // Ignore preference persistence errors
+  const { webClientId, iosClientId } = getGoogleOAuthClientIds();
+  if (!webClientId) {
+    return;
   }
+  GoogleSignin.configure({
+    webClientId,
+    iosClientId: iosClientId || undefined,
+    offlineAccess: false,
+    profileImageSize: 160,
+  });
+  googleConfigured = true;
 }
 
-async function toCloudProfile(user: User): Promise<CloudUserProfile> {
-  const prefs = await loadUserSyncPrefs(user.uid);
-  const isGoogle = user.providerData.some((p) => p.providerId === 'google.com');
+function toCloudProfile(
+  user: User,
+  lastSyncTime = 0,
+  autoSync = true
+): CloudUserProfile {
   return {
     uid: user.uid,
     email: user.email ?? '',
@@ -57,40 +55,49 @@ async function toCloudProfile(user: User): Promise<CloudUserProfile> {
       user.displayName?.trim() ||
       (user.email ? user.email.split('@')[0]! : 'Nông Dân Việt'),
     photoUrl: user.photoURL,
-    lastSyncTime: prefs.lastSyncTime,
-    autoSync: prefs.autoSync,
-    provider: isGoogle ? 'google' : 'password',
+    lastSyncTime,
+    autoSync,
+    provider: 'google',
   };
 }
 
 export function mapFirebaseAuthError(error: unknown): string {
+  if (isErrorWithCode(error)) {
+    switch (error.code) {
+      case statusCodes.SIGN_IN_CANCELLED:
+        return 'Bạn đã hủy đăng nhập Google.';
+      case statusCodes.IN_PROGRESS:
+        return 'Quá trình đăng nhập đang diễn ra, vui lòng đợi.';
+      case statusCodes.PLAY_SERVICES_NOT_AVAILABLE:
+        return 'Thiết bị chưa cài đặt hoặc cần cập nhật Google Play Services.';
+      case statusCodes.SIGN_IN_REQUIRED:
+        return 'Phiên đăng nhập Google đã hết hạn. Vui lòng đăng nhập lại.';
+    }
+  }
+
   const code =
     typeof error === 'object' && error !== null && 'code' in error
       ? String((error as { code: unknown }).code)
       : '';
 
   switch (code) {
-    case 'auth/invalid-email':
-      return 'Địa chỉ email không hợp lệ.';
     case 'auth/user-disabled':
-      return 'Tài khoản này đã bị vô hiệu hóa.';
-    case 'auth/user-not-found':
-    case 'auth/wrong-password':
-    case 'auth/invalid-credential':
-      return 'Email hoặc mật khẩu không chính xác.';
-    case 'auth/email-already-in-use':
-      return 'Email này đã được đăng ký tài khoản.';
-    case 'auth/weak-password':
-      return 'Mật khẩu phải có ít nhất 6 ký tự.';
+      return 'Tài khoản Google này đã bị vô hiệu hóa.';
+    case 'auth/user-token-expired':
+    case 'auth/invalid-user-token':
+    case 'auth/requires-recent-login':
+      return 'Phiên xác thực đã hết hạn. Vui lòng đăng nhập lại.';
     case 'auth/network-request-failed':
       return 'Không có kết nối mạng. Vui lòng thử lại khi có Internet.';
-    case 'auth/too-many-requests':
-      return 'Quá nhiều yêu cầu. Vui lòng đợi ít phút rồi thử lại.';
+    case 'auth/popup-closed-by-user':
+      return 'Bạn đã đóng cửa sổ đăng nhập Google.';
+    case 'auth/account-exists-with-different-credential':
+      return 'Email này đã liên kết với phương thức đăng nhập khác.';
     default:
       if (error instanceof Error && error.message) {
         return error.message;
       }
-      return 'Đăng nhập Firebase thất bại. Vui lòng thử lại.';
+      return 'Đăng nhập Google thất bại. Vui lòng thử lại.';
   }
 }
 
@@ -103,83 +110,76 @@ export function subscribeFirebaseAuth(
     return () => {};
   }
   return onAuthStateChanged(services.auth, (user) => {
-    if (!user) {
-      onChange(null);
-      return;
-    }
-    void toCloudProfile(user).then(onChange);
+    onChange(user ? toCloudProfile(user) : null);
   });
 }
 
-export async function signInWithEmail(
-  email: string,
-  password: string
-): Promise<CloudUserProfile> {
+export async function signInWithGoogleAccount(): Promise<CloudUserProfile> {
   if (!isFirebaseConfigured()) {
     throw new Error(
       'Chưa cấu hình Firebase (.env). Vui lòng thêm EXPO_PUBLIC_FIREBASE_*.'
     );
   }
+
+  const googleIssues = getGoogleSignInIssues();
+  if (googleIssues.length > 0) {
+    throw new Error(`Chưa đủ cấu hình Google Sign-In: ${googleIssues.join(', ')}`);
+  }
+
   const services = getFirebaseServices();
   if (!services) {
     throw new Error('Không thể khởi tạo Firebase Auth.');
   }
-  const cred = await signInWithEmailAndPassword(
-    services.auth,
-    email.trim(),
-    password
-  );
-  return toCloudProfile(cred.user);
-}
 
-export async function registerWithEmail(
-  email: string,
-  password: string,
-  displayName: string
-): Promise<CloudUserProfile> {
-  if (!isFirebaseConfigured()) {
+  if (Platform.OS === 'web') {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const webAuth = (await import('firebase/auth')) as unknown as {
+      signInWithPopup: (
+        auth: Auth,
+        provider: AuthProvider
+      ) => Promise<UserCredential>;
+    };
+    const result = await webAuth.signInWithPopup(services.auth, provider);
+    return toCloudProfile(result.user);
+  }
+
+  configureGoogleSignIn();
+  if (Platform.OS === 'android') {
+    await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+  }
+
+  const response = await GoogleSignin.signIn();
+  if (isCancelledResponse(response)) {
+    throw new Error('Bạn đã hủy đăng nhập Google.');
+  }
+  if (!isSuccessResponse(response)) {
+    throw new Error('Không nhận được thông tin đăng nhập từ Google.');
+  }
+
+  const idToken = response.data.idToken;
+  if (!idToken) {
     throw new Error(
-      'Chưa cấu hình Firebase (.env). Vui lòng thêm EXPO_PUBLIC_FIREBASE_*.'
+      'Không nhận được Google ID Token. Kiểm tra EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID.'
     );
   }
-  const services = getFirebaseServices();
-  if (!services) {
-    throw new Error('Không thể khởi tạo Firebase Auth.');
-  }
-  const cred = await createUserWithEmailAndPassword(
-    services.auth,
-    email.trim(),
-    password
-  );
-  const cleanName = displayName.trim();
-  if (cleanName) {
-    await updateProfile(cred.user, { displayName: cleanName });
-  }
-  return toCloudProfile(cred.user);
-}
 
-export async function sendResetPassword(email: string): Promise<void> {
-  const services = getFirebaseServices();
-  if (!services) {
-    throw new Error('Chưa cấu hình Firebase (.env).');
-  }
-  await sendPasswordResetEmail(services.auth, email.trim());
-}
-
-export async function signInWithGoogleIdToken(
-  idToken: string
-): Promise<CloudUserProfile> {
-  const services = getFirebaseServices();
-  if (!services) {
-    throw new Error('Chưa cấu hình Firebase (.env).');
-  }
   const credential = GoogleAuthProvider.credential(idToken);
-  const result = await signInWithCredential(services.auth, credential);
-  return toCloudProfile(result.user);
+  const firebaseResult = await signInWithCredential(services.auth, credential);
+  return toCloudProfile(firebaseResult.user);
 }
 
 export async function signOutFirebase(): Promise<void> {
   const services = getFirebaseServices();
   if (!services) return;
+
+  if (Platform.OS !== 'web') {
+    try {
+      configureGoogleSignIn();
+      await GoogleSignin.signOut();
+    } catch {
+      // Ignore if already signed out on Google SDK
+    }
+  }
   await signOut(services.auth);
 }

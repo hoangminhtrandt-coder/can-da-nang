@@ -216,6 +216,8 @@ export default function HomeScreen() {
           onChangeText={setSearchQuery}
           placeholder="Tìm kiếm khách hàng, loại hàng, phiếu..."
           placeholderTextColor={colors.outline}
+          returnKeyType="search"
+          clearButtonMode="while-editing"
           style={[styles.searchInput, { color: colors.textPrimary }]}
         />
         {searchQuery.length > 0 && (
@@ -286,6 +288,8 @@ export default function HomeScreen() {
         <FlatList
           data={filteredTickets}
           keyExtractor={(item) => item.ticket.id}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           contentContainerStyle={[
             styles.listContent,
             { paddingBottom: 92 + insets.bottom },
