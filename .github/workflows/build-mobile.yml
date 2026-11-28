@@ -115,6 +115,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Patch RN Gradle plugin (use preinstalled JDK 17 without Foojay)
+        run: |
+          sed -i '/foojay-resolver-convention/d' node_modules/@react-native/gradle-plugin/settings.gradle.kts
+
       - name: Run Expo Prebuild (Android)
         run: npx expo prebuild --platform android --clean --no-install
 
@@ -122,7 +126,7 @@ jobs:
         run: |
           chmod +x android/gradlew
           cd android
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease --no-daemon --stacktrace -Dorg.gradle.java.installations.paths="$JAVA_HOME" -Dorg.gradle.java.installations.auto-download=false
 
       - name: Sign Release APK & Print SHA-1
         env:
