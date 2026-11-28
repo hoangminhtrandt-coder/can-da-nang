@@ -151,7 +151,7 @@ jobs:
           "$ZIPALIGN" -p -f 4 "$RAW_APK" output/aligned.apk
 
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > release.keystore
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > release.keystore
             KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
             "$APKSIGNER" sign \
               --ks release.keystore \
@@ -163,6 +163,16 @@ jobs:
             SIGN_MODE="Release Keystore (GitHub Secret)"
             CERT_INFO=$(keytool -list -v -keystore release.keystore -storepass "${ANDROID_KEYSTORE_PASSWORD}" -alias "${ANDROID_KEY_ALIAS}")
             rm -f release.keystore
+          elif [ -f android/app/debug.keystore ]; then
+            "$APKSIGNER" sign \
+              --ks android/app/debug.keystore \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --out output/CanDaNang-release.apk \
+              output/aligned.apk
+            SIGN_MODE="Expo Debug Keystore (Deterministic Fallback)"
+            CERT_INFO=$(keytool -list -v -keystore android/app/debug.keystore -storepass android -alias androiddebugkey)
           else
             keytool -genkeypair -v \
               -storetype PKCS12 \
@@ -181,7 +191,7 @@ jobs:
               --key-pass pass:android \
               --out output/CanDaNang-release.apk \
               output/aligned.apk
-            SIGN_MODE="Debug Keystore (Fallback)"
+            SIGN_MODE="Debug Keystore (Generated Fallback)"
             CERT_INFO=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey)
             rm -f debug.keystore
           fi
